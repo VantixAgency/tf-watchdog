@@ -52,7 +52,7 @@ import { readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { dirname, join } from "node:path";
 import { pruefeKonfiguration, mitVorgaben, BRAUCHT_N8N } from "../config/schema.mjs";
-import { kanalWirkungVerdict, kanalQueries } from "./kanal-wirkung.mjs";
+import { auswertenKanal, kanalWirkungVerdict, kanalQueries } from "./kanal-wirkung.mjs";
 
 const HIER = dirname(fileURLToPath(import.meta.url));
 
@@ -498,14 +498,19 @@ export async function checkKanalWirkung(org) {
 
     const kanaele = await Promise.all(paare.map(async ({ a, pl }) => {
       const q = kanalQueries({ accountId: a.id, platform: pl, seitIso });
-      const [eingang, kiAntworten, manuelleAntworten, chatsRes] = await Promise.all([
+      const zeilen = (pfad) => withTimeout((signal) => fetch(`${base}/rest/v1/${pfad}`, { signal, headers }), 10000)
+        .then(async (r) => { if (!r.ok) throw new Error(`HTTP ${r.status}`); return r.json(); });
+      const [eingang, kiAntworten, manuelleAntworten, chatsRes, nachrichtenRes] = await Promise.all([
         zaehle(q.eingang),
         zaehle(q.kiAntworten),
         zaehle(q.manuelleAntworten),
-        withTimeout((signal) => fetch(`${base}/rest/v1/${q.chats}`, { signal, headers }), 10000)
-          .then((r) => (r.ok ? r.json() : [])),
+        zeilen(q.chats),
+        zeilen(q.nachrichten),
       ]);
       const chats = Array.isArray(chatsRes) ? chatsRes : [];
+      // Wer war zustaendig, welche Pause erklaert eine Team-Antwort (24.11.2026).
+      const z = auswertenKanal({ nachrichten: Array.isArray(nachrichtenRes) ? nachrichtenRes : [],
+                                 chats, seitMs: Date.parse(seitIso) });
       return {
         studio: a.slug || a.id,
         kanal: pl,
@@ -516,6 +521,8 @@ export async function checkKanalWirkung(org) {
         // ai_enabled=false ist eine bewusste Abschaltung durch das Studio und zaehlt
         // wie eine Pause: die KI ist in diesem Chat aus, egal aus welchem Grund.
         davonPausiert: chats.filter((c) => c.ai_paused === true || c.ai_enabled === false).length,
+        kiZustaendig: z.kiZustaendig,
+        davonUnerklaert: z.davonUnerklaert,
       };
     }));
 
